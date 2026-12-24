@@ -1,0 +1,49 @@
+name: Tag release
+
+# Tags every push to main that changes Terraform files and creates a release.
+# The commit message picks the bump:
+#   feat!: / fix!: / BREAKING CHANGE:  -> major (minor while on v0.x)
+#   feat:                              -> minor
+#   anything else                      -> patch
+# Put [skip ci] in the commit message to skip a release.
+
+on:
+  push:
+    branches: [main]
+    paths: ["**.tf"]
+
+permissions:
+  contents: write
+
+concurrency: tag-release
+
+jobs:
+  tag:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Tag and release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          last=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n1)
+          range="${last:+$last..}HEAD"
+          log=$(git log --format=%B "$range" | sed 's/^[-* ]*//')  # ignore a leading "- "
+          if [ -z "$log" ]; then echo "Nothing new since $last"; exit 0; fi
+
+          IFS=. read -r major minor patch <<< "${last#v}"
+          if [ -z "$last" ]; then
+            next=v0.1.0
+          elif grep -qE '^[a-z]+(\(.*\))?!:|^BREAKING CHANGE:' <<< "$log" && [ "$major" -gt 0 ]; then
+            next="v$((major + 1)).0.0"
+          elif grep -qE '^feat(\(.*\))?!?:|^[a-z]+(\(.*\))?!:|^BREAKING CHANGE:' <<< "$log"; then
+            next="v$major.$((minor + 1)).0"
+          else
+            next="v$major.$minor.$((patch + 1))"
+          fi
+
+          git log --format='%s (%h)' "$range" | sed 's/^[-* ]*/- /' > notes.md
+          gh release create "$next" --target "$GITHUB_SHA" --title "$next" --notes-file notes.md
